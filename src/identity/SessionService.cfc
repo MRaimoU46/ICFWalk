@@ -3,6 +3,12 @@
  * sign-in time, and the CSRF synchronizer token; roles and scope are re-resolved from the database
  * on every request so revocations take effect immediately. The session id is rotated at sign-in
  * (fixation defense) and the session is invalidated at sign-out.
+ *
+ * LDAP sign-in posts a password before anyone is signed in, so that one form has a token of its own:
+ * GET /api/auth/sign-in puts a random sign-in token in the (anonymous) session, and the POST must
+ * carry it back in X-ICFWalk-CSRF-Token. Another site can make a browser send the POST, but cannot
+ * read the token, so it cannot sign a browser in to an account of its choosing (login CSRF). The
+ * sign-in token is dropped when the session is established, and the session id is rotated then.
  */
 component output="false" {
 
@@ -25,6 +31,7 @@ component output="false" {
 	public void function establish(required struct user) {
 		if (!available()) return;
 		try { sessionRotate(); } catch (any e) { /* engines without rotation support fall back to a fresh state */ }
+		if (structKeyExists(session, "icfSignIn")) structDelete(session, "icfSignIn");
 		session["icf"] = {
 			"userId": arguments.user.userId,
 			"subject": arguments.user.subject,
@@ -50,6 +57,22 @@ component output="false" {
 
 	public boolean function csrfTokenValid(required string supplied) {
 		var expected = csrfToken();
+		if (!len(expected) || !len(arguments.supplied)) return false;
+		return variables.MessageDigest.isEqual(javaCast("string", arguments.supplied).getBytes("UTF-8"), javaCast("string", expected).getBytes("UTF-8"));
+	}
+
+	/** The anonymous session's sign-in token, created on first use (LDAP sign-in only). */
+	public string function signInToken() {
+		if (!available()) return "";
+		if (!structKeyExists(session, "icfSignIn") || !isStruct(session.icfSignIn) || !structKeyExists(session.icfSignIn, "csrfToken")) {
+			session["icfSignIn"] = { "csrfToken": newToken() };
+		}
+		return session.icfSignIn.csrfToken;
+	}
+
+	public boolean function signInTokenValid(required string supplied) {
+		if (!available() || !structKeyExists(session, "icfSignIn") || !isStruct(session.icfSignIn) || !structKeyExists(session.icfSignIn, "csrfToken")) return false;
+		var expected = session.icfSignIn.csrfToken;
 		if (!len(expected) || !len(arguments.supplied)) return false;
 		return variables.MessageDigest.isEqual(javaCast("string", arguments.supplied).getBytes("UTF-8"), javaCast("string", expected).getBytes("UTF-8"));
 	}

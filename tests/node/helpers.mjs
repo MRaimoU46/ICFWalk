@@ -43,8 +43,35 @@ export function loadRuntimeEnv() {
       merged.ICFWALK_DB_TRUST_SERVER_CERT ||= "true";
     }
   }
+  // The local LDAPS test directory (tools/runtime/ldap-up.sh): ICFWALK_TEST_LDAP_* only.
+  const ldapEnv = path.join(root, ".runtime", "ldap.env");
+  if (fs.existsSync(ldapEnv)) {
+    for (const [k, v] of Object.entries(parseEnv(fs.readFileSync(ldapEnv, "utf8")))) if (k.startsWith("ICFWALK_TEST_LDAP_")) merged[k] ||= v;
+  }
   for (const [k, v] of Object.entries(process.env)) if (k.startsWith("ICFWALK_") && v !== undefined && v !== "") merged[k] = v;
   return merged;
+}
+
+/**
+ * LDAP sign-in suites (tests/node/ldap-sign-in.test.mjs, browser-sign-in.test.mjs) run only against
+ * an application started in ldap mode; anywhere else they skip. ICFWALK_REQUIRE_LDAP=1 makes an
+ * application that is not in ldap mode, or a missing test directory, a failure instead.
+ */
+export function requireLdap(env) {
+  const value = String(env.ICFWALK_REQUIRE_LDAP ?? "").trim().toLowerCase();
+  return value === "1" || value === "true" || value === "yes";
+}
+
+/** True when the application answers the LDAP sign-in options route (it exists in ldap mode only). */
+export async function ldapModeUp(env) {
+  try {
+    const r = await fetch(`${baseUrl(env)}/index.cfm/api/auth/sign-in`, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(10000) });
+    if (r.status !== 200) return false;
+    const body = await r.json();
+    return body.method === "password";
+  } catch {
+    return false;
+  }
 }
 
 export function connectionConfig(env, database, admin = false) {

@@ -77,7 +77,7 @@ h2{font-size:15px;margin:0;color:var(--navy)}
 /* form fields */
 .field-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
 label{display:block;font-size:11px;font-weight:600;color:var(--gray);letter-spacing:.3px;margin-bottom:4px}
-input[type=text],input[type=date],input[type=number],select,textarea{
+input[type=text],input[type=password],input[type=date],input[type=number],select,textarea{
   width:100%;border:1px solid var(--line);border-radius:7px;padding:8px 10px;font-size:13px;
   font-family:inherit;background:#fff;color:var(--ink)
 }
@@ -319,3 +319,11 @@ h4.report-section-title{font-size:14px}
   .admin-panel-head{flex-wrap:wrap}
 }
 .admin-table-scroll:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+
+/* LDAP sign-in dialog (shell.html, assets/js/sign-in.js) */
+.sign-in-dialog{border:1px solid var(--line);border-top:4px solid var(--gold);border-radius:var(--radius);padding:22px 24px;width:calc(100% - 32px);max-width:420px;color:var(--ink);box-shadow:0 12px 40px rgba(0,35,71,.3)}
+.sign-in-dialog::backdrop{background:rgba(0,35,71,.6)}
+.sign-in-form label{margin-top:14px}
+.sign-in-form .section-sub{margin-bottom:6px}
+.sign-in-form .app-message{margin:12px 0 0}
+.sign-in-form .row-actions{margin-top:18px}

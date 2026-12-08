@@ -14,6 +14,8 @@ component output="false" {
 		switch (variables.config.ssoMode) {
 			case "header":
 				return new icfwalk.identity.HeaderIdentityProvider(variables.config, variables.logger);
+			case "ldap":
+				return new icfwalk.identity.LdapIdentityProvider(variables.config, variables.logger);
 			case "development":
 				if (!variables.config.devIdentityEnabled || variables.config.isProduction) {
 					throw(type = "ICFWalk.Configuration", message = "ICFWALK_SSO_MODE=development requires ICFWALK_DEV_IDENTITY_ENABLED=true outside production.", errorcode = "DEV_IDENTITY_NOT_PERMITTED");
@@ -21,6 +23,6 @@ component output="false" {
 				variables.logger.warn("identity.development_stub_active", { "environment": variables.config.environment });
 				return new icfwalk.identity.DevelopmentIdentityProvider(variables.config, variables.logger);
 		}
-		throw(type = "ICFWalk.Configuration", message = "Unsupported ICFWALK_SSO_MODE '" & variables.config.ssoMode & "'. Supported: header, development.", errorcode = "SSO_MODE_UNSUPPORTED");
+		throw(type = "ICFWalk.Configuration", message = "Unsupported ICFWALK_SSO_MODE '" & variables.config.ssoMode & "'. Supported: header, ldap, development.", errorcode = "SSO_MODE_UNSUPPORTED");
 	}
 }

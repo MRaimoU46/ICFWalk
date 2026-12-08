@@ -31,6 +31,9 @@
 # needs a migrated database). tests/ops/readiness-schema-missing.test.mjs starts ColdFusion on a database
 # with no ICFWalk schema, which must answer 503 (A8-01), and so waits for 503 instead.
 #
+# ICFWALK_ACF_TRUST_CERT names a CA certificate the container's JVM is to trust (LDAP sign-in against
+# the local test directory: .runtime/ldap/directory.crt). It is imported when the container is created.
+#
 # Usage: tools/runtime/acf-up.sh          start (or reuse) the container and wait for /api/health
 #        tools/runtime/acf-down.sh        stop and remove it
 # Then:  ICFWALK_BASE_URL=http://127.0.0.1:8500 ICFWALK_REQUIRE_APP=1 npm test
@@ -170,6 +173,16 @@ RewriteRule ^.*$ /index.cfm/not-found [L]
 RULES
 docker exec "$CONTAINER" sed -i "s#<var name='timeoutRequestTimeLimit'><number>[0-9.]*</number></var>#<var name='timeoutRequestTimeLimit'><number>$TIMEOUT.0</number></var>#" /opt/coldfusion/cfusion/lib/neo-runtime.xml
 docker exec "$CONTAINER" grep -c 'docBase="/icfwalk/app"' /opt/coldfusion/cfusion/runtime/conf/server.xml >/dev/null
+# ICFWALK_ACF_TRUST_CERT: a CA certificate (PEM or DER) for ColdFusion's JVM to trust, imported while
+# ColdFusion is stopped -- the step docs/OPERATIONS.md 4.5.1 asks of an LDAP deployment with the
+# district's CA certificate. For LDAP sign-in against the local test directory:
+#   ICFWALK_ACF_TRUST_CERT=.runtime/ldap/directory.crt tools/runtime/acf-up.sh
+if [ -n "${ICFWALK_ACF_TRUST_CERT:-}" ]; then
+  docker cp "$ICFWALK_ACF_TRUST_CERT" "$CONTAINER:/tmp/icfwalk-trust.crt" >/dev/null
+  docker exec "$CONTAINER" sh -c 'KS=$(find /opt/coldfusion -path "*/lib/security/cacerts" | head -1); KT=$(dirname "$(dirname "$(dirname "$KS")")")/bin/keytool; \
+    "$KT" -delete -alias icfwalk-trust -keystore "$KS" -storepass changeit >/dev/null 2>&1; \
+    "$KT" -importcert -noprompt -alias icfwalk-trust -file /tmp/icfwalk-trust.crt -keystore "$KS" -storepass changeit >/dev/null && echo "ColdFusion JVM now trusts the certificate (alias icfwalk-trust in $KS)"'
+fi
 docker exec "$CONTAINER" /opt/coldfusion/cfusion/bin/coldfusion start >/dev/null
 
 for i in $(seq 1 90); do

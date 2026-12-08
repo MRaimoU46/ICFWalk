@@ -74,9 +74,10 @@ component output="false" {
 		cfg["ssoSharedSecret"] = value("ICFWALK_SSO_SHARED_SECRET", "");
 		cfg["ssoTrustedProxies"] = value("ICFWALK_SSO_TRUSTED_PROXIES", "");
 		cfg["autoProvisionUsers"] = boolValue("ICFWALK_AUTO_PROVISION_USERS", true);
-		if (cfg.ssoMode != "header" && cfg.ssoMode != "development") {
-			arrayAppend(errors, "ICFWALK_SSO_MODE must be 'header' or 'development'.");
+		if (cfg.ssoMode != "header" && cfg.ssoMode != "ldap" && cfg.ssoMode != "development") {
+			arrayAppend(errors, "ICFWALK_SSO_MODE must be 'header', 'ldap' or 'development'.");
 		}
+		loadLdap(cfg, errors);
 		if (cfg.ssoMode == "development" && !cfg.devIdentityEnabled) {
 			arrayAppend(errors, "ICFWALK_SSO_MODE=development requires ICFWALK_DEV_IDENTITY_ENABLED=true (never permitted in production).");
 		}
@@ -142,6 +143,101 @@ component output="false" {
 	}
 
 	/**
+	 * LDAP sign-in (ICFWALK_SSO_MODE=ldap). ICFWalk shows its own sign-in form and checks the
+	 * username and password against the directory over LDAPS: a read-only service account finds the
+	 * person under the search base, then a bind as that person checks the password. Every value is
+	 * read in every mode, so the defaults are visible, but only ldap mode requires or validates them.
+	 *
+	 *   ICFWALK_LDAP_HOST            directory host name(s), comma separated (tried in order); no
+	 *                                scheme or port. Always reached over LDAPS: there is no plain
+	 *                                LDAP setting to turn on.
+	 *   ICFWALK_LDAP_PORT            LDAPS port (636)
+	 *   ICFWALK_LDAP_BASE_DN         where people are searched for (subtree); only accounts under it
+	 *                                can sign in
+	 *   ICFWALK_LDAP_BIND_DN         the read-only service account (DN, or user@domain in AD)
+	 *   ICFWALK_LDAP_BIND_PASSWORD   its password (a secret: never logged or described)
+	 *   ICFWALK_LDAP_LOGIN_ATTRIBUTE what people type to sign in (sAMAccountName)
+	 *   ICFWALK_LDAP_SUBJECT_ATTRIBUTE  the permanent ID stored as app_user.identity_subject
+	 *                                (employeeID); an account without one, or sharing one, cannot
+	 *                                sign in
+	 *   ICFWALK_LDAP_NAME_ATTRIBUTE  display name (displayName; cn when empty)
+	 *   ICFWALK_LDAP_EMAIL_ATTRIBUTE email (mail)
+	 *   ICFWALK_LDAP_USER_FILTER     which entries are people: (&(objectCategory=person)(objectClass=user))
+	 *   ICFWALK_LDAP_TIMEOUT_SECONDS connect and read timeout for each directory request (10)
+	 *   ICFWALK_SIGN_IN_MAX_FAILURES failed sign-ins for one username before ICFWalk stops sending
+	 *                                that username's passwords to the directory (4). Keep it below
+	 *                                the domain's account lockout threshold, so ICFWalk can never be
+	 *                                the reason an account locks.
+	 *   ICFWALK_SIGN_IN_WINDOW_MINUTES  how long those failures count, from the first (15)
+	 */
+	private void function loadLdap(required struct cfg, required array errors) {
+		var ldap = arguments.cfg.ssoMode == "ldap";
+		var hosts = [];
+		for (var raw in listToArray(value("ICFWALK_LDAP_HOST", ""), ",")) {
+			if (len(trim(raw))) arrayAppend(hosts, trim(raw));
+		}
+		arguments.cfg["ldapHosts"] = hosts;
+		arguments.cfg["ldapPort"] = wholeNumber("ICFWALK_LDAP_PORT", 636, 1, 65535, ldap, arguments.errors);
+		arguments.cfg["ldapBaseDn"] = trim(value("ICFWALK_LDAP_BASE_DN", ""));
+		arguments.cfg["ldapBindDn"] = trim(value("ICFWALK_LDAP_BIND_DN", ""));
+		arguments.cfg["ldapBindPassword"] = value("ICFWALK_LDAP_BIND_PASSWORD", "");
+		arguments.cfg["ldapLoginAttribute"] = trim(value("ICFWALK_LDAP_LOGIN_ATTRIBUTE", "sAMAccountName"));
+		arguments.cfg["ldapSubjectAttribute"] = trim(value("ICFWALK_LDAP_SUBJECT_ATTRIBUTE", "employeeID"));
+		arguments.cfg["ldapNameAttribute"] = trim(value("ICFWALK_LDAP_NAME_ATTRIBUTE", "displayName"));
+		arguments.cfg["ldapEmailAttribute"] = trim(value("ICFWALK_LDAP_EMAIL_ATTRIBUTE", "mail"));
+		arguments.cfg["ldapUserFilter"] = trim(value("ICFWALK_LDAP_USER_FILTER", "(&(objectCategory=person)(objectClass=user))"));
+		arguments.cfg["ldapTimeoutSeconds"] = wholeNumber("ICFWALK_LDAP_TIMEOUT_SECONDS", 10, 1, 60, ldap, arguments.errors);
+		arguments.cfg["signInMaxFailures"] = wholeNumber("ICFWALK_SIGN_IN_MAX_FAILURES", 4, 1, 50, ldap, arguments.errors);
+		arguments.cfg["signInWindowMinutes"] = wholeNumber("ICFWALK_SIGN_IN_WINDOW_MINUTES", 15, 1, 1440, ldap, arguments.errors);
+		if (!ldap) return;
+
+		if (!arrayLen(hosts)) arrayAppend(arguments.errors, "ICFWALK_LDAP_HOST must name the directory server in ldap mode.");
+		if (arrayLen(hosts) > 5) arrayAppend(arguments.errors, "ICFWALK_LDAP_HOST may list at most 5 servers.");
+		for (var host in hosts) {
+			if (!reFind("^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$", host)) {
+				arrayAppend(arguments.errors, "ICFWALK_LDAP_HOST must be host names only (no ldap:// and no port; the port is ICFWALK_LDAP_PORT).");
+				break;
+			}
+		}
+		for (var dnSetting in [["ICFWALK_LDAP_BASE_DN", arguments.cfg.ldapBaseDn], ["ICFWALK_LDAP_BIND_DN", arguments.cfg.ldapBindDn]]) {
+			if (!len(dnSetting[2])) arrayAppend(arguments.errors, dnSetting[1] & " is required in ldap mode.");
+			else if (len(dnSetting[2]) > 1024 || hasControlCharacter(dnSetting[2])) arrayAppend(arguments.errors, dnSetting[1] & " is not a valid name.");
+		}
+		if (!len(arguments.cfg.ldapBindPassword)) arrayAppend(arguments.errors, "ICFWALK_LDAP_BIND_PASSWORD is required in ldap mode.");
+		for (var attributeSetting in [
+			["ICFWALK_LDAP_LOGIN_ATTRIBUTE", arguments.cfg.ldapLoginAttribute],
+			["ICFWALK_LDAP_SUBJECT_ATTRIBUTE", arguments.cfg.ldapSubjectAttribute],
+			["ICFWALK_LDAP_NAME_ATTRIBUTE", arguments.cfg.ldapNameAttribute],
+			["ICFWALK_LDAP_EMAIL_ATTRIBUTE", arguments.cfg.ldapEmailAttribute]
+		]) {
+			if (!reFind("^[A-Za-z][A-Za-z0-9-]{0,63}$", attributeSetting[2])) arrayAppend(arguments.errors, attributeSetting[1] & " must be an attribute name.");
+		}
+		var filter = arguments.cfg.ldapUserFilter;
+		var depth = 0;
+		var balanced = len(filter) > 1 && len(filter) <= 1024 && left(filter, 1) == "(" && right(filter, 1) == ")" && !hasControlCharacter(filter);
+		for (var i = 1; balanced && i <= len(filter); i++) {
+			var ch = mid(filter, i, 1);
+			if (ch == "(") depth++;
+			else if (ch == ")") depth--;
+			if (depth < 0 || (depth == 0 && i < len(filter))) balanced = false;
+		}
+		if (!balanced || depth != 0) arrayAppend(arguments.errors, "ICFWALK_LDAP_USER_FILTER must be one parenthesized LDAP filter.");
+	}
+
+	private boolean function hasControlCharacter(required string text) {
+		return javaCast("string", arguments.text).matches("(?s).*\p{Cntrl}.*");
+	}
+
+	/** A whole-number setting within [minimum, maximum], or its default when unset. */
+	private numeric function wholeNumber(required string name, required numeric defaultValue, required numeric minimum, required numeric maximum, required boolean enforce, required array errors) {
+		var raw = trim(value(arguments.name, ""));
+		if (!len(raw)) return arguments.defaultValue;
+		if (reFind("^[0-9]{1,6}$", raw) && int(raw) >= arguments.minimum && int(raw) <= arguments.maximum) return int(raw);
+		if (arguments.enforce) arrayAppend(arguments.errors, arguments.name & " must be a whole number from " & arguments.minimum & " to " & arguments.maximum & ".");
+		return arguments.defaultValue;
+	}
+
+	/**
 	 * Returns a redacted copy suitable for diagnostics. Secrets are never included.
 	 */
 	public struct function describe(required struct cfg) {
@@ -157,6 +253,16 @@ component output="false" {
 			"ssoTrustedProxiesConfigured": len(trim(arguments.cfg.ssoTrustedProxies)) > 0,
 			"ssoSharedSecretConfigured": len(arguments.cfg.ssoSharedSecret) > 0,
 			"autoProvisionUsers": arguments.cfg.autoProvisionUsers,
+			"ldapHostCount": arrayLen(arguments.cfg.ldapHosts),
+			"ldapPort": arguments.cfg.ldapPort,
+			"ldapBaseDnConfigured": len(arguments.cfg.ldapBaseDn) > 0,
+			"ldapBindDnConfigured": len(arguments.cfg.ldapBindDn) > 0,
+			"ldapBindPasswordConfigured": len(arguments.cfg.ldapBindPassword) > 0,
+			"ldapLoginAttribute": arguments.cfg.ldapLoginAttribute,
+			"ldapSubjectAttribute": arguments.cfg.ldapSubjectAttribute,
+			"ldapTimeoutSeconds": arguments.cfg.ldapTimeoutSeconds,
+			"signInMaxFailures": arguments.cfg.signInMaxFailures,
+			"signInWindowMinutes": arguments.cfg.signInWindowMinutes,
 			"sessionTimeoutMinutes": arguments.cfg.sessionTimeoutMinutes,
 			"cookieSecure": arguments.cfg.cookieSecure,
 			"placeholderWarningsBlockPublish": arguments.cfg.placeholderWarningsBlockPublish,

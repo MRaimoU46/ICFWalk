@@ -32,6 +32,13 @@ component implements="icfwalk.identity.IdentityProvider" output="false" {
 	public string function name() { return "header"; }
 	public boolean function perRequest() { return true; }
 
+	public boolean function passwordSignIn() { return false; }
+
+	/** This adapter never takes a password: identity arrives with each request. */
+	public struct function authenticatePassword(required string username, required string password) {
+		return { "authenticated": false, "outcome": "unsupported", "subject": "", "displayName": "", "email": "", "claims": {}, "reason": "password_sign_in_not_supported", "directoryCode": "" };
+	}
+
 	public struct function resolve(required struct req) {
 		var headers = arguments.req.headers;
 		var subject = headerValue(headers, variables.subjectHeader);

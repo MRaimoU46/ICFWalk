@@ -4919,3 +4919,63 @@ code, which reads its fields from the version. The 2026-09-17 version keeps Peri
   publish the version, map the seven new schools).
 - Still open from step 1: whether Performing Arts and Visual Arts continue Music and Art
   (`docs/OPEN_DECISIONS.md`).
+
+## LDAP sign-in (the owner's decision of 2026-12-08)
+
+On `claude/determined-hawking-xbcpmm`, from the frozen tip `b1ea98d`. The owner: their IT team "need to
+switch to LDAP authentication". Their answers, recorded in `docs/evidence/phase8/OWNER_DECISIONS.md` (D1,
+now DECIDED): staff sign in with `sAMAccountName`; the read-only service account is configured at
+deployment; the users OU holds students too, so the search base is the staff OU beneath it; no failover
+server yet; `employeeID` is the permanent ID; LDAPS on 636. The server name and the DNs the owner gave
+are deployment values and are not in this public repository.
+
+| What | Built |
+| --- | --- |
+| `ICFWALK_SSO_MODE=ldap` | `ConfigLoader` reads and, in ldap mode only, validates `ICFWALK_LDAP_*` (host names only, LDAPS port, base and bind DNs, bind password, attribute names, one parenthesized user filter, timeout) and `ICFWALK_SIGN_IN_MAX_FAILURES`/`_WINDOW_MINUTES`; the bind password is never described or logged. There is no plain-LDAP or StartTLS setting |
+| `LdapDirectory` | The LDAPS client on the JDK's JNDI provider: the service account searches the base (subtree) for the one person with the login name, with every typed value escaped (RFC 4515), and counts the people sharing its `employeeID`; a bind as that entry checks the password. The JDK's certificate and host-name checks stay on, connect and read are bounded, every connection is closed in `finally`, and an empty password is never sent (AD answers a name with an empty password as an anonymous bind, with success). Every call on an object the provider returns goes through the public interface's `Method`: Adobe ColdFusion's Java bridge, calling such an object directly, asks Java 17 to open `com.sun.jndi.ldap` and fails (found on ColdFusion, not on Lucee) |
+| `LdapIdentityProvider`, `SignInThrottle` | `DOMAIN\name` and `name@domain` reduce to `name`; a name with `ICFWALK_SIGN_IN_MAX_FAILURES` failures in its window is held without contacting the directory (the count is keyed the way the directory compares names, so spelling it another way does not reset it); one answer for a wrong password, an unknown name or a name outside the base; only after the right password: no `employeeID`, a shared one, a disabled or expired account (`ACCOUNT_NOT_ELIGIBLE`), or an expired password (AD `532`/`773`: `PASSWORD_EXPIRED`); a locked account (`775`, which AD reports whatever the password) stays the generic answer |
+| `AuthenticationService.signInWithPassword` | One response per outcome (401 `SIGN_IN_FAILED`, 429 `SIGN_IN_THROTTLED` with `Retry-After`, 403, 503 `SIGN_IN_UNAVAILABLE`), provisioning by `employeeID` shared with the header path (`accountFor`), and a new session (rotated id, new CSRF token) on every sign-in. The log carries reason codes and a hash of the name, never the name, a DN or a password |
+| Routes | In ldap mode only: `GET /api/auth/sign-in` (public; a sign-in token in the anonymous session) and `POST /api/auth/sign-in` with the new policy `sign-in` (that token checked before the body is read; 4,096-byte limit, `SIGN_IN_TOO_LARGE`); the shell is public (it carries no user data). Every other route keeps its policy. `Errors` adds 429 and 503 |
+| Browser | `assets/js/sign-in.js`: the sign-in dialog (first visit: cannot be dismissed; after a session ends: the page and its unsaved work stay behind it, the username is filled in). `api.js` sends a request answered 401 once more after the same person signs in (safe: the router authenticates before reading a body), refuses to send it under someone else's session (`SESSION_USER_CHANGED`), and throws the 401 as before on Cancel. Sign out settles unsaved work, ends the session and reloads. An account with no role is told so |
+| Verification tooling | `tools/runtime/ldap-up.sh` (a throwaway LDAPS directory, `tools/runtime/ldap/TestDirectory.java` on the UnboundID SDK, entries in `tests/fixtures/ldap/directory.ldif`, passwords generated per machine, a trusted and an untrusted certificate, anonymous search refused), `ldap-down.sh`, `lucee-ldap-up.sh`; `lucee-up.sh` takes `ICFWALK_JAVA_OPTS`; `acf-up.sh` imports `ICFWALK_ACF_TRUST_CERT`; `npm run test:ldap`; `ICFWALK_REQUIRE_LDAP` |
+| Tests | `LdapSignInTest` (23, no directory), `LdapDirectoryTest` (11, the real client against the test directory), `tests/node/ldap-sign-in.test.mjs` (8, HTTP), `tests/node/browser-sign-in.test.mjs` (5, Playwright, axe-core, 375/1280 px); `security-surface.test.mjs` classifies the ldap-mode routes; `cfml-suite.test.mjs` allows `LdapDirectoryTest`'s skip only without `ICFWALK_REQUIRE_LDAP` |
+| Docs | `docs/OPERATIONS.md` 1, 2, 3.1, 3.2, 4.5.1 (certificate trust, host names, the answers and their log events), 9.1, 9.3; `docs/ARCHITECTURE.md`; `docs/LOCAL_SETUP.md` (step 7, "LDAP sign-in"); `docs/VERIFICATION_CHECKLISTS.md` 6a; `.env.example` |
+
+### Verification
+
+Development runs on this machine, SQL Server 2022 in Docker, migrations 001 to 008, the instrument
+seeded, and the test directory running:
+
+- **Lucee 6.2.8.20**, development mode: the CFML suite 593/593 (the gate's 559 plus the 34 new), with
+  `ICFWALK_REQUIRE_LDAP=1`; `security-surface`, `auth` and `shell` 25/25. LDAP mode
+  (`lucee-ldap-up.sh`): `npm run test:ldap` 13/13.
+- **Adobe ColdFusion 2023 Update 26** (Adobe's image, Microsoft JDBC 12.10 "Other" datasource, the test
+  certificate imported with `ICFWALK_ACF_TRUST_CERT`), development mode: the CFML suite 592/593 in 12
+  parts with `ICFWALK_REQUIRE_LDAP=1`, `LdapSignInTest` 23/23 and `LdapDirectoryTest` 11/11 among them;
+  the one failure is pre-existing (below). `security-surface`, `auth` and `shell` 24/24. LDAP mode
+  (`ICFWALK_ACF_APP_ENV_FILE`): `npm run test:ldap` 13/13.
+- **The whole `npm test` on Lucee** ran before the last corrections: besides two findings fixed since
+  (the route inventory, and a stale compile), its only failures were 37 browser tests that collect
+  console errors. Here Google Fonts is reachable, and the development identity header the tests attach
+  to every request makes the browser's cross-origin font request fail CORS, which the tests' filter
+  (written where the font host was unreachable) does not expect. The original code `b1ea98d` fails the
+  same way on this machine, and with the font host made unreachable the 72 tests of the five affected
+  files pass on this code. Nothing was changed for it.
+- Not verified: the district's Active Directory itself (checklist 6a), IIS or Apache in front of
+  ColdFusion.
+
+### Found while verifying, not changed
+
+- **Adobe ColdFusion 2023 Update 26**: `reFind` and `reReplace` stop matching on a string of somewhere
+  between 50,000 and 100,000 characters (100,000 unchanged; 50,000 replaced). `InstrumentScopeTest.
+  testACorruptedSnapshotFailsClosedOnAnUncachedLoad` builds its fixture with `reReplace` on the ~218,000
+  character snapshot, so it fails on Update 26 with the original code too (Phase 8 verified Update 25).
+  The application's own regular expressions all take short strings (keys, paths, dates, CSV cells).
+
+### Open
+
+- The deployment values (`ICFWALK_LDAP_HOST`, `_BASE_DN`, `_BIND_DN`, `_BIND_PASSWORD`), the district CA
+  certificate in ColdFusion's JRE trust store, and the domain's lockout threshold, which
+  `ICFWALK_SIGN_IN_MAX_FAILURES` (default 4) must stay below.
+- Checklist 6a against the district's Active Directory.
+- No failover domain controller yet; `ICFWALK_LDAP_HOST` takes a second one when there is.

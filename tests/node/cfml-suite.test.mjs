@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { api, baseUrl, loadRuntimeEnv, requireApp, root } from "./helpers.mjs";
+import { api, baseUrl, loadRuntimeEnv, requireApp, requireLdap, root } from "./helpers.mjs";
 
 const golden = JSON.parse(fs.readFileSync(path.join(root, "tests", "golden", "instrument-snapshot.golden.json"), "utf8"));
 
@@ -103,6 +103,7 @@ const SUITE_PART_TIMEOUT_MS = 900000;
 test("CFML test suite passes (unit specs and DB-04..09 integration specs)", { skip: skip || (token ? false : "ICFWALK_MAINTENANCE_TOKEN not set") }, async (t) => {
   const totals = { passed: 0, failed: 0, skipped: 0 };
   const seen = new Set();
+  const skippedCases = [];
   let engine = "";
   let elapsedMs = 0;
 
@@ -116,6 +117,7 @@ test("CFML test suite passes (unit specs and DB-04..09 integration specs)", { sk
       for (const c of spec.cases) {
         const line = `${spec.name}.${c.name}: ${c.status}${c.message ? ` - ${c.message}` : ""}${c.at ? ` @ ${c.at}` : ""}`;
         t.diagnostic(line);
+        if (c.status === "skipped") skippedCases.push({ spec: spec.name, line });
       }
     }
     totals.passed += report.totals.passed;
@@ -134,7 +136,12 @@ test("CFML test suite passes (unit specs and DB-04..09 integration specs)", { sk
 
   t.diagnostic(`engine=${engine} passed=${totals.passed} failed=${totals.failed} skipped=${totals.skipped} ms=${elapsedMs} parts=${SUITE_PARTS}`);
   assert.equal(totals.failed, 0, "CFML failures reported above");
-  assert.equal(totals.skipped, 0, "no spec should be skipped when the schema is applied");
+  // LdapDirectoryTest needs the local LDAPS test directory and an engine that trusts its certificate
+  // (docs/LOCAL_SETUP.md, "LDAP sign-in"). Without them its cases are skipped, naming why, and that
+  // is the one skip allowed -- unless ICFWALK_REQUIRE_LDAP=1, where it fails like any other.
+  const optional = requireLdap(env) ? new Set() : new Set(["LdapDirectoryTest"]);
+  const unexpected = skippedCases.filter((c) => !optional.has(c.spec)).map((c) => c.line);
+  assert.deepEqual(unexpected, [], "no spec should be skipped when the schema is applied");
   assert.ok(totals.passed >= 40);
 });
 

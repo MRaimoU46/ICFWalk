@@ -235,7 +235,8 @@ export async function startStub() {
     const html = fs.readFileSync(path.join(root, "src", "views", "shell.html"), "utf8")
       .replaceAll("{{assetBase}}", "/assets")
       .replaceAll("{{apiBase}}", "/api")
-      .replaceAll("{{environment}}", "test");
+      .replaceAll("{{environment}}", "test")
+      .replaceAll("{{signIn}}", "gateway");
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end(html);
   }

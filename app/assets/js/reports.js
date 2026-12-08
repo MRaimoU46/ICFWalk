@@ -72,7 +72,7 @@ function sources(opts) {
   return out;
 }
 
-export function mountReports({ api, apiBase }) {
+export function mountReports({ api, apiBase, signInRequired = "Sign-in required. Please sign in through the district portal and reload." }) {
   const $ = (id) => document.getElementById(id);
   const view = { options: null, loaded: false, running: false, last: null };
 
@@ -368,7 +368,7 @@ export function mountReports({ api, apiBase }) {
   }
 
   function describe(e, lead) {
-    if (e && e.status === 401) return "Sign-in required. Please sign in through the district portal and reload.";
+    if (e && e.status === 401) return signInRequired;
     if (e && e.code && e.code !== "NETWORK_ERROR") return `${lead}: ${e.message} (${e.code})`;
     return `${lead}: the server could not be reached.`;
   }

@@ -52,7 +52,11 @@ export LUCEE_ADMIN_ENABLED=false
 # is involved, and no individual test is given longer to pass.
 export LUCEE_REQUESTTIMEOUT="${LUCEE_REQUESTTIMEOUT:-600}"
 cd "$ROOT"
-nohup java -Xmx1g -Dlucee.base.dir="$RUNTIME/lucee-server" -jar "$JARS/jetty-runner.jar" --port "$PORT" --path / "$ROOT/app" > "$RUNTIME/lucee.log" 2>&1 &
+# Extra JVM options, word-split on purpose: for LDAP sign-in against the local test directory, the
+# trust store that holds its certificate (tools/runtime/ldap-up.sh writes .runtime/ldap/java-opts):
+#   ICFWALK_JAVA_OPTS="$(cat .runtime/ldap/java-opts)" tools/runtime/lucee-up.sh
+# shellcheck disable=SC2086
+nohup java -Xmx1g ${ICFWALK_JAVA_OPTS:-} -Dlucee.base.dir="$RUNTIME/lucee-server" -jar "$JARS/jetty-runner.jar" --port "$PORT" --path / "$ROOT/app" > "$RUNTIME/lucee.log" 2>&1 &
 echo $! > "$RUNTIME/lucee.pid"
 echo "Starting Lucee/Jetty on port $PORT (pid $(cat "$RUNTIME/lucee.pid"), log $RUNTIME/lucee.log)"
 for i in $(seq 1 90); do

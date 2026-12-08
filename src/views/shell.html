@@ -7,7 +7,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Work+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{{assetBase}}/css/icfwalk.css">
 </head>
-<body data-api-base="{{apiBase}}" data-asset-base="{{assetBase}}" data-environment="{{environment}}">
+<body data-api-base="{{apiBase}}" data-asset-base="{{assetBase}}" data-environment="{{environment}}" data-sign-in="{{signIn}}">
 <a class="skip-link" href="#main">Skip to main content</a>
 <header class="topbar">
   <div class="topbar-inner">
@@ -21,6 +21,7 @@
     <button type="button" class="btn btn-ghost" id="nav-list-btn" hidden>My walks</button>
     <button type="button" class="btn btn-ghost" id="nav-reports-btn" hidden>Reports</button>
     <button type="button" class="btn btn-ghost" id="nav-admin-btn" hidden>Instrument admin</button>
+    <button type="button" class="btn btn-ghost" id="sign-out-btn" hidden>Sign out</button>
   </div>
 </header>
 
@@ -180,6 +181,25 @@
     </div>
   </section>
 </main>
+<!--
+  LDAP sign-in (data-sign-in="password" only; built by assets/js/sign-in.js). The first sign-in, and
+  signing in again when a session ends, without leaving the page, so work on it is kept.
+-->
+<dialog id="sign-in-dialog" class="sign-in-dialog" aria-labelledby="sign-in-title" aria-describedby="sign-in-intro">
+  <form id="sign-in-form" class="sign-in-form" novalidate>
+    <h2 id="sign-in-title" class="section-title">Sign in to ICFWalk</h2>
+    <p id="sign-in-intro" class="section-sub"></p>
+    <div id="sign-in-error" class="app-message error" role="alert" hidden></div>
+    <label for="sign-in-username">Username</label>
+    <input type="text" id="sign-in-username" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="256" required>
+    <label for="sign-in-password">Password</label>
+    <input type="password" id="sign-in-password" name="password" autocomplete="current-password" maxlength="1024" required>
+    <div class="row-actions">
+      <button type="submit" class="btn btn-primary" id="sign-in-submit">Sign in</button>
+      <button type="button" class="btn" id="sign-in-cancel" hidden>Cancel</button>
+    </div>
+  </form>
+</dialog>
 <div id="announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 <script type="module" src="{{assetBase}}/js/app.js"></script>
 </body>

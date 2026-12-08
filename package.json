@@ -15,6 +15,7 @@
     "test:security": "node --test tests/node/security-surface.test.mjs tests/node/browser-xss-sweep.test.mjs tests/node/null-text.test.mjs",
     "test:a11y": "node --test tests/node/browser-a11y-sweep.test.mjs",
     "test:auth": "node --test tests/node/auth.test.mjs",
+    "test:ldap": "node --test --test-concurrency=1 tests/node/ldap-sign-in.test.mjs tests/node/browser-sign-in.test.mjs",
     "test:shell": "node --test tests/node/shell.test.mjs tests/node/visibility.test.mjs",
     "test:browser": "node --test tests/node/browser.test.mjs tests/node/browser-persistence.test.mjs tests/node/browser-email.test.mjs tests/node/browser-reports.test.mjs tests/node/browser-admin.test.mjs tests/node/browser-revision.test.mjs",
     "test:reports": "node --test tests/node/reports.test.mjs tests/node/browser-reports.test.mjs",

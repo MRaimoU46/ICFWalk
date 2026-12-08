@@ -81,12 +81,19 @@ npm test                                      # all Node tests + the CFML suite 
    The order of steps 6 to 11 matters in production: a SCHOOL unit's School mapping is validated
    against the version in service, and production serves no DRAFT, so a mapping made before the
    first publication is refused with 400 `INSTRUMENT_NOT_AVAILABLE` (P8-12; `docs/OPERATIONS.md` 4.6).
-7. Configure identity. In production `ICFWALK_SSO_MODE=header`: the district SSO gateway or reverse
-   proxy authenticates users and asserts the subject/name/email in the headers named by
-   `ICFWALK_SSO_SUBJECT_HEADER`, `ICFWALK_SSO_NAME_HEADER`, `ICFWALK_SSO_EMAIL_HEADER`. List the
-   gateway addresses in `ICFWALK_SSO_TRUSTED_PROXIES` (required in production; nobody is trusted when
-   empty) and optionally require `ICFWALK_SSO_SHARED_SECRET` in `ICFWALK_SSO_SECRET_HEADER`. The web
-   server must strip those headers from client requests so only the gateway can set them.
+7. Configure identity, one of two ways.
+   * `ICFWALK_SSO_MODE=header`: the district SSO gateway or reverse proxy authenticates users and
+     asserts the subject/name/email in the headers named by `ICFWALK_SSO_SUBJECT_HEADER`,
+     `ICFWALK_SSO_NAME_HEADER`, `ICFWALK_SSO_EMAIL_HEADER`. List the gateway addresses in
+     `ICFWALK_SSO_TRUSTED_PROXIES` (required in production; nobody is trusted when empty) and
+     optionally require `ICFWALK_SSO_SHARED_SECRET` in `ICFWALK_SSO_SECRET_HEADER`. The web server
+     must strip those headers from client requests so only the gateway can set them.
+   * `ICFWALK_SSO_MODE=ldap` (the district's choice, `docs/evidence/phase8/OWNER_DECISIONS.md` D1):
+     ICFWalk shows its own sign-in form and checks the username and password against the directory
+     over LDAPS. Set `ICFWALK_LDAP_HOST`, `ICFWALK_LDAP_BASE_DN` (the staff OU), `ICFWALK_LDAP_BIND_DN`
+     and `ICFWALK_LDAP_BIND_PASSWORD` (the read-only service account), import the directory's CA
+     certificate into ColdFusion's JRE trust store, and keep `ICFWALK_SIGN_IN_MAX_FAILURES` below the
+     domain's lockout threshold: `docs/OPERATIONS.md` 3.1 and 4.5.1.
 8. Bootstrap the organization and the first administrator. Import the org units **without**
    `schoolValueCode` for now (every SCHOOL unit is reported unmapped until step 10):
 
@@ -258,6 +265,30 @@ The seeded DRAFT can be re-imported (idempotently) only while no walk references
 every test remove their walks, but walks created by hand through the browser keep the DRAFT "in
 use" (`INSTRUMENT_VERSION_IN_USE`) until they are removed or the version is published.
 
+## LDAP sign-in (local verification)
+
+LDAP sign-in is verified against a throwaway LDAPS directory that behaves like Active Directory
+where sign-in depends on it: AD's attribute names, a staff OU with a students OU beside it, anonymous
+searches refused, and two certificates (one the JVM is given to trust, one it is not). Its accounts
+are in `tests/fixtures/ldap/directory.ldif`; its passwords are generated per machine.
+
+```bash
+tools/runtime/ldap-up.sh          # Java 11+: downloads the UnboundID LDAP SDK, starts the directory
+tools/runtime/lucee-ldap-up.sh    # Lucee in ldap mode, trusting the test certificate
+npm run test:ldap                 # HTTP and browser sign-in tests (tests/node/*sign-in.test.mjs)
+tools/runtime/lucee-down.sh && ICFWALK_JAVA_OPTS="$(cat .runtime/ldap/java-opts)" tools/runtime/lucee-up.sh
+npm run test:cfml                 # back in development mode: LdapSignInTest and LdapDirectoryTest run with the rest
+tools/runtime/ldap-down.sh
+```
+
+`LdapSignInTest` needs no directory. `LdapDirectoryTest` skips, naming the reason, unless the test
+directory is running and the engine trusts its certificate (`ICFWALK_JAVA_OPTS` above), and the two
+`tests/node` files skip unless the application is in ldap mode; `ICFWALK_REQUIRE_LDAP=1` makes those
+skips failures. On Adobe ColdFusion, `tools/runtime/acf-up.sh` imports a certificate into the
+container's JRE trust store when `ICFWALK_ACF_TRUST_CERT` names it
+(`ICFWALK_ACF_TRUST_CERT=.runtime/ldap/directory.crt`), and `ICFWALK_ACF_APP_ENV_FILE` can name an
+environment file with the `ICFWALK_LDAP_*` settings for an ldap-mode run.
+
 ## Tests
 
 | Command | What it runs |
@@ -267,6 +298,7 @@ use" (`INSTRUMENT_VERSION_IN_USE`) until they are removed or the version is publ
 | `npm run test:db` | DB-01..03 against a disposable SQL Server database (needs `ICFWALK_DB_*` admin credentials). |
 | `npm run test:cfml` | Health/guard checks, the CFML suite via `/api/maintenance/tests/run` (unit specs, DB-04..09, identity, authorization, and walk persistence specs, including the deterministic concurrency specs `WalkReplayCoherenceTest`, `WalkMutationResponseTest` and `WalkSummaryCoherenceTest`), and the idempotent seed. Needs the running app, `ICFWALK_TESTS_ENABLED=true`, and the maintenance token. A single spec can be run with `?filter=<SpecName>` on that endpoint, and one slice of the suite with `?part=<n>&of=<m>`. |
 | `npm run test:auth` | HTTP identity/authorization checks (AUTH-01, CSRF, cookies, admin route separation). Needs the app in development mode with `ICFWALK_SSO_MODE=development` and `ICFWALK_DEV_IDENTITY_ENABLED=true`. |
+| `npm run test:ldap` | LDAP sign-in over HTTP and in the browser: the public page and the sign-in token, one answer for a wrong password, an unknown name and a student, filter characters, the session rotated at sign-in, accounts refused only after the right password, the throttle and Retry-After, the dialog and its accessibility, a session that ends mid-walk (the waiting edit is sent once after signing in again; Cancel keeps it), someone else signing in on that dialog, sign out, and an account with no role. Needs the app in ldap mode against the test directory (section "LDAP sign-in", above). |
 | `npm run test:shell` | Phase 3: authorization and headers of the HTML shell and `/api/instrument/current`; browser rules engine against the shared visibility vectors and COND-01..15 (same prerequisites as `test:auth`). |
 | `npm run test:walks` | Phase 4: HTTP checks of `/api/walks` (authentication, CSRF, role separation, cross-scope 404s, tampered keys/codes/identifiers, stale writes, idempotent retries, completion, void, delete refusal, pinned instrument). Same prerequisites as `test:auth`. |
 | `npm run test:summary` | Phase 5: the browser summary formatter against the shared golden vectors (`tests/fixtures/summary-vectors.json`), the SUM-02..06 behaviors, file-name sanitization, the composer's canonical serialization, and the no-automatic-send gate (no `cfmail`/SMTP/mail library anywhere, no route that accepts a recipient, `mailto:` values percent-encoded). Same prerequisites as `test:auth`. The CFML twin runs inside `npm run test:cfml` (`?filter=WalkSummaryFormatter`). |

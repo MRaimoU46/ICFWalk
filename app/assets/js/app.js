@@ -14,6 +14,7 @@ import { createBlankState, dimensionDisplay, isOtherValue } from "./walk-state.j
 import { fileName as summaryFileName, summaryText } from "./summary.js";
 import { mountReports } from "./reports.js";
 import { mountAdmin } from "./admin.js";
+import { createSignIn } from "./sign-in.js";
 
 // Presentation configuration for the My Walks card (dimension codes, not instrument content):
 // title = grade · content; meta = school · date · relative update time (prototype behavior).
@@ -56,11 +57,21 @@ const DELETE_CONFIRM = "Delete this walk? This cannot be undone.";
 const VOID_CONFIRM = "Void this completed walk? It stays in the audit history but leaves your list. A reason is required.";
 
 const body = document.body;
-const api = createApi(body.dataset.apiBase);
+// "password": ICFWalk shows its own sign-in form (LDAP sign-in), and a request that finds no session
+// asks the person to sign in and then goes through (api.js). Otherwise an SSO gateway in front of the
+// application signs people in, and a 401 means sign in there.
+const passwordSignIn = body.dataset.signIn === "password";
+const signIn = passwordSignIn ? createSignIn({ apiBase: body.dataset.apiBase }) : null;
+const SIGN_IN_REQUIRED = passwordSignIn
+  ? "Sign-in required. Reload the page to sign in."
+  : "Sign-in required. Please sign in through the district portal and reload.";
+const NO_ACCESS = "You are signed in, but your account does not have access to ICFWalk yet. Ask an ICFWalk administrator to give you a role, then reload the page.";
+const SIGN_OUT_BLOCKED = "An action on a walk did not finish. Retry it or discard it before signing out.";
+const api = createApi(body.dataset.apiBase, { signIn });
 const store = new ApiWalkStore(api);
 const $ = (id) => document.getElementById(id);
 // Aggregate reports (Phase 7): its own view and its own routes; nothing here reaches walk data.
-const reports = mountReports({ api, apiBase: body.dataset.apiBase });
+const reports = mountReports({ api, apiBase: body.dataset.apiBase, signInRequired: SIGN_IN_REQUIRED });
 // Instrument administration (Phase 6): its own view and its own routes, all behind instrument.manage.
 const admin = mountAdmin({ api, announce });
 const WALK_CAPABILITIES = ["walk.create", "walk.read", "walk.edit_owned"];
@@ -1503,6 +1514,28 @@ async function backToList() {
   });
 }
 
+// ---- signing out (LDAP sign-in) ----------------------------------------------------------------
+
+/**
+ * Ends the session, then reloads, so nothing of this person's -- the page, its walks, anything in
+ * memory -- is left on a shared device for the next person. Unsaved work is settled first exactly as
+ * when leaving the editor (saved, or kept on the page if the person chooses), and an action whose
+ * outcome is unknown blocks signing out until it is retried or discarded.
+ */
+async function signOut() {
+  if (app.current) {
+    const left = await leaveEditor(async () => {});
+    if (!left) return;
+  }
+  if (hasUnfinishedWork()) {
+    showMessage(SIGN_OUT_BLOCKED, "error");
+    return;
+  }
+  $("sign-out-btn").disabled = true;
+  await api.signOut();
+  window.location.reload();
+}
+
 // ---- bootstrap ---------------------------------------------------------------------------------
 
 async function init() {
@@ -1515,6 +1548,10 @@ async function init() {
     api.setCsrfToken(app.me.csrfToken);
     api.setUser(app.me.user.userId);
     $("user-name").textContent = app.me.user.displayName || "";
+    if (passwordSignIn) {
+      $("sign-out-btn").hidden = false;
+      $("sign-out-btn").addEventListener("click", signOut);
+    }
     const held = (p) => Array.isArray(app.me.permissions[p]) && app.me.permissions[p].length > 0;
     app.canWalk = WALK_CAPABILITIES.some(held);
     app.canReport = held("report.view");
@@ -1522,6 +1559,16 @@ async function init() {
     app.canAdmin = app.me.permissions["instrument.manage"] === true;
     $("nav-reports-btn").addEventListener("click", openReports);
     $("nav-admin-btn").addEventListener("click", openAdmin);
+    // Signed in, with nothing to see: a new LDAP account has no role until an administrator gives
+    // it one. (Behind an SSO gateway such a person never gets the page at all.)
+    if (!app.canWalk && !app.canReport && !app.canAdmin) {
+      $("global-status").textContent = "";
+      $("new-walk-btn").disabled = true;
+      $("view-list").hidden = true;
+      showMessage(NO_ACCESS);
+      body.dataset.ready = "true";
+      return;
+    }
     // A report-only role has nothing in My walks (every walk route refuses it), so it lands on
     // Reports and never loads walk data at all.
     if (!app.canWalk && app.canReport) {
@@ -1545,7 +1592,7 @@ async function init() {
   } catch (e) {
     $("global-status").textContent = "";
     if (e instanceof ApiError && e.code === "INSTRUMENT_NOT_AVAILABLE") showMessage(e.message, "error");
-    else if (e instanceof ApiError && e.status === 401) showMessage("Sign-in required. Please sign in through the district portal and reload.", "error");
+    else if (e instanceof ApiError && e.status === 401) showMessage(SIGN_IN_REQUIRED, "error");
     else showMessage(`Could not load ICFWalk (${e instanceof ApiError ? e.code : "network error"}).`, "error");
     $("new-walk-btn").disabled = true;
     return;

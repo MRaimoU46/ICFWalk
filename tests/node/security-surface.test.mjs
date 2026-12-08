@@ -48,15 +48,26 @@ const skip = !up ? `application not reachable in development mode at ${baseUrl(e
 
 // ---- the route inventory ----------------------------------------------------------------------
 
-function routesFromRouter() {
-  const text = fs.readFileSync(path.join(root, "src", "http", "Router.cfc"), "utf8");
+// Router.cfc registers a few routes only in LDAP sign-in mode (ICFWALK_SSO_MODE=ldap), between the
+// markers "ldap-mode routes: begin" and "ldap-mode routes: end"; in every other mode, which is the
+// mode this file runs against, those routes do not exist. They are read separately, classified in
+// LDAP_MODE_EXPECTED, and proved over HTTP by tests/node/ldap-sign-in.test.mjs.
+const ROUTER_TEXT = fs.readFileSync(path.join(root, "src", "http", "Router.cfc"), "utf8");
+const LDAP_BEGIN = ROUTER_TEXT.indexOf("// ldap-mode routes: begin");
+const LDAP_END = ROUTER_TEXT.indexOf("// ldap-mode routes: end");
+
+function routesIn(text) {
   const out = [];
   for (const m of text.matchAll(/add\("([A-Z]+)", "(\^[^"]*\$)", "(\w+)", "(\w+)", ([^\n]*)/g)) {
     out.push({ method: m[1], pattern: m[2], controller: m[3], action: m[4], policyText: m[5] });
   }
   return out;
 }
+function routesFromRouter() {
+  return routesIn(ROUTER_TEXT.slice(0, LDAP_BEGIN) + ROUTER_TEXT.slice(LDAP_END));
+}
 const routes = routesFromRouter();
+const ldapModeRoutes = routesIn(ROUTER_TEXT.slice(LDAP_BEGIN, LDAP_END));
 const key = (r) => `${r.method} ${r.pattern}`;
 
 const ALL = ["none", "walker", "reportOnly", "admin"];
@@ -286,6 +297,20 @@ after(async () => {
 });
 
 // ---- the tests --------------------------------------------------------------------------------
+
+test("the LDAP-mode routes: the page and the sign-in pair, and nothing else", () => {
+  assert.ok(LDAP_BEGIN > 0 && LDAP_END > LDAP_BEGIN, "Router.cfc marks its LDAP-mode routes");
+  const LDAP_MODE_EXPECTED = {
+    "GET ^/$": /^"public"\)/,
+    "GET ^/api/auth/sign-in$": /^"public"\)/,
+    "POST ^/api/auth/sign-in$": /^"sign-in", \{/,
+  };
+  assert.deepEqual(ldapModeRoutes.map(key).sort(), Object.keys(LDAP_MODE_EXPECTED).sort());
+  for (const r of ldapModeRoutes) assert.match(r.policyText, LDAP_MODE_EXPECTED[key(r)], key(r));
+  const signIn = ROUTER_TEXT.slice(LDAP_BEGIN, LDAP_END);
+  assert.match(signIn, /"maxBodyBytes": variables\.MAX_SIGN_IN_BYTES/, "the sign-in body has its own limit");
+  assert.match(ROUTER_TEXT, /variables\.MAX_SIGN_IN_BYTES = 4096;/);
+});
 
 test("the route inventory: every route in Router.cfc is classified here, and nothing else is", () => {
   assert.ok(routes.length >= 40, `parsed ${routes.length} routes`);

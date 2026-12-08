@@ -1,0 +1,219 @@
+# Test directory for ICFWalk's LDAP sign-in (tools/runtime/ldap-up.sh). Every name here is
+# invented. Passwords are not in this file: the launcher generates them for each run.
+#
+# Shape: staff accounts under OU=Staff (the search base the application is given), students under
+# OU=Students beside it (outside the base, so they can never sign in), and the read-only service
+# account under OU=Service. objectCategory holds the short name AD matches it by, so the
+# application's default filter (&(objectCategory=person)(objectClass=user)) works here as in AD.
+#
+# employeeID values carry the prefix "ldapfx-" so the verification-only fixture cleanup
+# (/api/maintenance/identity/cleanup-fixtures with tag "ldapfx") removes every account these
+# entries sign in as. A real directory's employee IDs need no prefix.
+
+dn: DC=icfwalk,DC=test
+objectClass: top
+objectClass: domain
+dc: icfwalk
+
+dn: OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: organizationalUnit
+ou: Users
+
+dn: OU=Staff,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: organizationalUnit
+ou: Staff
+
+dn: OU=Elementary,OU=Staff,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: organizationalUnit
+ou: Elementary
+
+dn: OU=Students,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: organizationalUnit
+ou: Students
+
+dn: OU=Service,DC=icfwalk,DC=test
+objectClass: top
+objectClass: organizationalUnit
+ou: Service
+
+# The read-only account the application searches with (ICFWALK_LDAP_BIND_DN).
+dn: CN=ICFWalk Directory Reader,OU=Service,DC=icfwalk,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+objectCategory: person
+cn: ICFWalk Directory Reader
+sAMAccountName: svc-icfwalk-read
+userAccountControl: 66048
+
+# Staff who can sign in. The tests give them roles by employeeID.
+dn: CN=Pat Walker,OU=Staff,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+objectCategory: person
+cn: Pat Walker
+sAMAccountName: patwalker
+employeeID: ldapfx-910001
+displayName: Pat Walker
+mail: pat.walker@icfwalk.test
+userAccountControl: 512
+
+dn: CN=Robin Reports,OU=Staff,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+objectCategory: person
+cn: Robin Reports
+sAMAccountName: robinreports
+employeeID: ldapfx-910002
+displayName: Robin Reports
+mail: robin.reports@icfwalk.test
+userAccountControl: 512
+
+dn: CN=Casey Norole,OU=Staff,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+objectCategory: person
+cn: Casey Norole
+sAMAccountName: caseynorole
+employeeID: ldapfx-910004
+displayName: Casey Norole
+mail: casey.norole@icfwalk.test
+userAccountControl: 512
+
+# In a sub-OU of Staff: the search is a subtree search.
+dn: CN=Kim Nested,OU=Elementary,OU=Staff,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+objectCategory: person
+cn: Kim Nested
+sAMAccountName: kimnested
+employeeID: ldapfx-910006
+displayName: Kim Nested
+mail: kim.nested@icfwalk.test
+userAccountControl: 512
+
+# A name with a comma and parentheses: the bind has to use the escaped DN the search returned.
+dn: CN=Smith\, Jo (Elementary),OU=Staff,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+objectCategory: person
+cn: Smith, Jo (Elementary)
+sAMAccountName: josmith
+employeeID: ldapfx-910007
+displayName: Jo Smith
+mail: jo.smith@icfwalk.test
+userAccountControl: 512
+
+# Only for the throttle tests, so failed attempts there never touch another account.
+dn: CN=Terry Throttle,OU=Staff,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+objectCategory: person
+cn: Terry Throttle
+sAMAccountName: terrythrottle
+employeeID: ldapfx-910008
+displayName: Terry Throttle
+userAccountControl: 512
+
+# No displayName: the application falls back to cn.
+dn: CN=Nodisplay Person,OU=Staff,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+objectCategory: person
+cn: Nodisplay Person
+sAMAccountName: nodisplay
+employeeID: ldapfx-910009
+userAccountControl: 512
+
+# Accounts that must not get in.
+dn: CN=Lee Noid,OU=Staff,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+objectCategory: person
+cn: Lee Noid
+sAMAccountName: leenoid
+displayName: Lee Noid
+userAccountControl: 512
+
+dn: CN=Dale Duplicate,OU=Staff,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+objectCategory: person
+cn: Dale Duplicate
+sAMAccountName: daleduplicate
+employeeID: ldapfx-910099
+displayName: Dale Duplicate
+userAccountControl: 512
+
+dn: CN=Drew Duplicate,OU=Elementary,OU=Staff,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+objectCategory: person
+cn: Drew Duplicate
+sAMAccountName: drewduplicate
+employeeID: ldapfx-910099
+displayName: Drew Duplicate
+userAccountControl: 512
+
+dn: CN=Dana Disabled,OU=Staff,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+objectCategory: person
+cn: Dana Disabled
+sAMAccountName: danadisabled
+employeeID: ldapfx-910005
+displayName: Dana Disabled
+userAccountControl: 514
+
+# A student: outside OU=Staff, so the staff-only search base never finds them.
+dn: CN=Sam Student,OU=Students,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+objectCategory: person
+cn: Sam Student
+sAMAccountName: samstudent
+employeeID: ldapfx-510001
+displayName: Sam Student
+userAccountControl: 512
+
+# A computer account in the staff OU: objectClass user, but not a person.
+dn: CN=WALKCART01,OU=Staff,OU=Users,DC=icfwalk,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+objectClass: computer
+objectCategory: computer
+cn: WALKCART01
+sAMAccountName: walkcart01
+employeeID: ldapfx-910050
+userAccountControl: 4096

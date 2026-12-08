@@ -134,7 +134,36 @@ email in headers whose names come from `ICFWALK_SSO_*_HEADER`. Only source addre
 required, and requests carrying identity headers from untrusted addresses are logged as spoofing
 attempts and treated as anonymous. No identity provider product is assumed; an OIDC or SAML adapter
 would implement the same interface with `perRequest() = false` so the session retains the identity
-between requests. `DevelopmentIdentityProvider` reads `X-ICFWalk-Dev-Subject` and can only be
+between requests.
+
+`LdapIdentityProvider` (`ICFWALK_SSO_MODE=ldap`) is the other production adapter: ICFWalk shows its
+own sign-in form and checks the password against the directory, with `passwordSignIn() = true` and
+`perRequest() = false`. `resolve()` never authenticates a request by itself; the session established
+at sign-in carries the person. The pieces:
+
+* `LdapDirectory` is the LDAPS client, on the JDK's own JNDI provider (no library on the server).
+  The read-only service account searches the configured base (subtree) for the one person entry
+  whose login attribute (`sAMAccountName`) matches, with every typed value escaped (RFC 4515), and
+  counts the person entries sharing its permanent ID (`employeeID`); a bind as that entry checks the
+  password. LDAPS only, the JDK's certificate and host-name checks left on, connect and read
+  timeouts, every connection closed in `finally`, and an empty password refused without being sent
+  (AD treats a name with an empty password as an anonymous bind and answers success).
+* `SignInThrottle` holds a username, keyed in lower case the way the directory compares it, after
+  `ICFWALK_SIGN_IN_MAX_FAILURES` failures within the window, so ICFWalk stays below the domain's
+  lockout threshold; while held, nothing for that name reaches the directory.
+* `AuthenticationService.signInWithPassword` maps the adapter's outcome to one answer per kind
+  (401 `SIGN_IN_FAILED` for every wrong name or password alike, 429, 403 `PASSWORD_EXPIRED` and
+  `ACCOUNT_NOT_ELIGIBLE` only after the right password, 503), provisions the account by permanent ID
+  exactly as the header path does, and always starts a new session.
+* Routes (registered in ldap mode only): `GET /api/auth/sign-in` (public) puts a sign-in token in
+  the anonymous session; `POST /api/auth/sign-in` has the policy `sign-in`, which checks that token
+  before the body is read (login CSRF) and caps the body at 4,096 bytes. The HTML shell is public in
+  ldap mode, since it carries no user data and the page must load to show the form.
+* The browser (`assets/js/sign-in.js`, `api.js`): a request answered 401 opens the sign-in dialog and,
+  once the same person has signed in, is sent once more -- safe because the router authenticates
+  before it reads a body or runs a controller. A different person signing in on that dialog gets
+  `SESSION_USER_CHANGED`, and the page's work is not sent. Cancel leaves the work on the page.
+  Sign out settles unsaved work, ends the session and reloads. `DevelopmentIdentityProvider` reads `X-ICFWalk-Dev-Subject` and can only be
 constructed when `ICFWALK_DEV_IDENTITY_ENABLED=true` outside production; `ConfigLoader` refuses that
 setting in production, `IdentityProviderFactory` refuses the mode without it, and the provider's
 constructor refuses again, so it cannot be enabled by accident (AUTH-02).

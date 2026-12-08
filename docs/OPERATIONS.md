@@ -46,7 +46,11 @@ deployment's own.
   anything else from `app/` (section 4.4).
 * **Identity is asserted per request** by the gateway in headers (`ICFWALK_SSO_MODE=header`). The
   application trusts those headers only from `ICFWALK_SSO_TRUSTED_PROXIES`, and optionally only with
-  `ICFWALK_SSO_SHARED_SECRET`. It keeps a small server session (user id, subject, CSRF token) and
+  `ICFWALK_SSO_SHARED_SECRET`.
+* **Or ICFWalk signs people in itself, against the directory** (`ICFWALK_SSO_MODE=ldap`, section
+  4.5.1). There is then no gateway: the browser reaches the web server directly, the page shows a
+  sign-in form, and ColdFusion talks LDAPS (636) to the directory. The session carries the person
+  from sign-in until it ends or they sign out. It keeps a small server session (user id, subject, CSRF token) and
   re-reads roles and scope from the database on every request, so a revoked role stops working on
   the next request.
 * **State lives in SQL Server only.** The application servers hold no data that a restart loses
@@ -64,7 +68,7 @@ These are the deployment owner's decisions. The build does not guess them; each 
 
 | Decision | Where it lands |
 | --- | --- |
-| SSO gateway product, the three header names it asserts, its source addresses, and whether it sends a shared secret | `ICFWALK_SSO_*` (section 3) |
+| How people sign in: an SSO gateway (its product, the three header names it asserts, its source addresses, whether it sends a shared secret), or LDAP sign-in (the directory's host, the staff search base, the service account, the permanent-ID attribute). **Decided 2026-12-08: LDAP sign-in** (`docs/evidence/phase8/OWNER_DECISIONS.md`, D1) | `ICFWALK_SSO_*` or `ICFWALK_LDAP_*` (section 3) |
 | Hosting topology: IIS or Apache, one server or several, the public host name, TLS termination point | Sections 1, 4.4, 4.5 |
 | Datasource: administrator-defined (recommended) or application-defined, its name, the SQL Server host and database | Section 4.2 |
 | Where secrets live (the datasource password, `ICFWALK_SSO_SHARED_SECRET`, the maintenance token when used) | Section 3.2 |
@@ -90,10 +94,20 @@ every variable with its default.
 | `ICFWALK_LOG_LEVEL`, `ICFWALK_LOG_NAME` | `INFO`, `icfwalk` | ColdFusion log file name (`cfusion/logs/icfwalk.log`). |
 | `ICFWALK_INSTRUMENT_CODE` | `ICFWALK` | The instrument every walk uses. |
 | `ICFWALK_SCHOOL_DIMENSION_CODE` | `school` | The dimension that names a walk's school. |
-| `ICFWALK_SSO_MODE` | `header` | `development` is refused in production. |
+| `ICFWALK_SSO_MODE` | `header` or `ldap` | `header`: an SSO gateway signs people in. `ldap`: ICFWalk's own sign-in form against the directory (the `ICFWALK_LDAP_*` rows). `development` is refused in production. |
 | `ICFWALK_SSO_SUBJECT_HEADER`, `_NAME_HEADER`, `_EMAIL_HEADER` | The gateway's header names | Defaults `X-Auth-Subject`, `X-Auth-Name`, `X-Auth-Email`. |
 | `ICFWALK_SSO_TRUSTED_PROXIES` | The gateway's addresses (IPv4 or CIDR, comma separated) | **Required** in production; nobody is trusted when empty. |
 | `ICFWALK_SSO_SECRET_HEADER`, `ICFWALK_SSO_SHARED_SECRET` | Recommended | When the secret is set (32+ characters) the gateway must send it in that header. |
+| `ICFWALK_LDAP_HOST` | ldap mode: the directory server's host name(s), comma separated | **Required** in ldap mode. Host names only (no `ldaps://`, no port); tried in order, so a second domain controller is a failover. The certificate each presents must name the host as written here (section 4.5.1). |
+| `ICFWALK_LDAP_PORT` | `636` | LDAPS. `3269` for an Active Directory Global Catalog. There is no plain-LDAP (389) or StartTLS setting. |
+| `ICFWALK_LDAP_BASE_DN` | ldap mode: the staff OU | **Required.** Subtree search base: only accounts under it can sign in, so a base that also holds students would let students in. |
+| `ICFWALK_LDAP_BIND_DN`, `ICFWALK_LDAP_BIND_PASSWORD` | ldap mode: the read-only service account | **Required.** The account that searches for the person signing in (a DN, or `user@domain` in AD). The password is a secret (section 3.2). If it expires, nobody can sign in. |
+| `ICFWALK_LDAP_LOGIN_ATTRIBUTE` | `sAMAccountName` | What people type. `DOMAIN\name` and `name@domain` are accepted and reduced to `name`. |
+| `ICFWALK_LDAP_SUBJECT_ATTRIBUTE` | `employeeID` | The permanent ID stored as `app_user.identity_subject` and used to assign roles. An account without one, or with one another account under the base shares, cannot sign in (`ACCOUNT_NOT_ELIGIBLE`). Changing this attribute after people have signed in gives them new, empty accounts. |
+| `ICFWALK_LDAP_NAME_ATTRIBUTE`, `ICFWALK_LDAP_EMAIL_ATTRIBUTE` | `displayName`, `mail` | Refreshed at every sign-in. An empty display name falls back to `cn`. |
+| `ICFWALK_LDAP_USER_FILTER` | `(&(objectCategory=person)(objectClass=user))` | Which entries are people (computer accounts are not). |
+| `ICFWALK_LDAP_TIMEOUT_SECONDS` | `10` | 1 to 60. Connect and read timeout of each directory request. |
+| `ICFWALK_SIGN_IN_MAX_FAILURES`, `ICFWALK_SIGN_IN_WINDOW_MINUTES` | `4`, `15` | After this many failed sign-ins for one username within the window, ICFWalk answers 429 for that name without contacting the directory until the window ends. **Keep the count below the domain's account lockout threshold**, so ICFWalk can never be the reason an account locks. |
 | `ICFWALK_AUTO_PROVISION_USERS` | `true` or `false` | `true` creates an account on first sign-in (no access until a role is assigned). |
 | `ICFWALK_DEV_IDENTITY_ENABLED` | `false` | `true` is refused in production (AUTH-02). |
 | `ICFWALK_SESSION_TIMEOUT_MINUTES` | `60` | 5 to 720. The server session ends after this long without a request. |
@@ -115,8 +129,9 @@ not start tries again; a process environment variable needs a ColdFusion restart
 
 ### 3.2 Secrets
 
-Secrets are the datasource password, `ICFWALK_SSO_SHARED_SECRET`, the ColdFusion Administrator
-password and, only while a maintenance task runs, `ICFWALK_MAINTENANCE_TOKEN`.
+Secrets are the datasource password, `ICFWALK_SSO_SHARED_SECRET` or, in ldap mode,
+`ICFWALK_LDAP_BIND_PASSWORD`, the ColdFusion Administrator password and, only while a maintenance
+task runs, `ICFWALK_MAINTENANCE_TOKEN`.
 
 * Keep them in the district's secret store, and deliver them to the ColdFusion service as environment
   variables or as a file named by `ICFWALK_ENV_FILE` that only the service account can read (mode
@@ -129,6 +144,10 @@ password and, only while a maintenance task runs, `ICFWALK_MAINTENANCE_TOKEN`.
 * Rotate the shared secret by setting the new value in the gateway and the application together
   (a brief window refuses sign-ins); rotate the datasource password in SQL Server, then the
   Administrator, then verify health.
+* Rotate the LDAP service account's password in the directory, then `ICFWALK_LDAP_BIND_PASSWORD`
+  (sign-ins between the two answer 503 `SIGN_IN_UNAVAILABLE` and log `service_bind_failed`), then
+  sign in once to verify. Ask the directory's owners to exempt the account from password expiry or
+  to warn before it expires: an expired service password stops every sign-in.
 
 ## 4. Clean install
 
@@ -235,6 +254,56 @@ applied to the database the datasource names; `longText: truncated` is section 4
   only. It serves the tree from its own instance (Lucee, or the ColdFusion container) on a scratch
   database; behind the real gateway, `docs/VERIFICATION_CHECKLISTS.md` checklist 6 covers the same
   ground by hand.
+
+### 4.5.1 LDAP sign-in (`ICFWALK_SSO_MODE=ldap`)
+
+With no gateway in front of it, ICFWalk serves its page to anyone, and the page asks for a username
+and password; every API route still requires a signed-in user with the right role. The password is
+checked by binding to the directory as the person, over LDAPS only.
+
+1. **Trust the directory's certificate.** The domain controllers' LDAPS certificates are usually
+   issued by the district's own CA, which the JVM that runs ColdFusion does not trust out of the box.
+   Import the CA certificate (not the server certificate) into that JVM's trust store and restart
+   ColdFusion:
+
+   ```bash
+   keytool -importcert -alias district-root-ca -file district-root-ca.cer \
+     -keystore <ColdFusion JRE>/lib/security/cacerts -storepass changeit
+   ```
+
+   (On Windows, the same with `keytool.exe` from ColdFusion's JRE. A ColdFusion update that
+   replaces the JRE replaces the store: re-import after every JRE change.) Without it every sign-in
+   answers 503 `SIGN_IN_UNAVAILABLE` and the log says `ldap.unavailable` with `service_bind_failed`
+   and `javax.naming.CommunicationException`.
+2. **Use the name on the certificate.** The JDK checks that the certificate names the host it
+   connected to, so `ICFWALK_LDAP_HOST` must be a name the certificate carries (the server's own DNS
+   name, normally), never a bare IP address.
+3. **Open the firewall** from the ColdFusion server to each directory host on `ICFWALK_LDAP_PORT`.
+4. **Set the `ICFWALK_LDAP_*` variables** (section 3.1) and `ICFWALK_SSO_MODE=ldap`, keep
+   `ICFWALK_COOKIE_SECURE=true` and serve the site over HTTPS only: the sign-in form posts a password.
+5. **The search base decides who can sign in.** Point `ICFWALK_LDAP_BASE_DN` at the staff OU, not at
+   an OU that also holds students. A person outside the base gets the same "incorrect" answer as a
+   wrong password.
+6. **Check** by signing in as a test account: the log shows `auth.signed_in`, and the account appears
+   in `icf.app_user` with its employee ID as `identity_subject`.
+
+What the sign-in answers, and what is logged (section 8.2):
+
+| Answer | When | Logged |
+| --- | --- | --- |
+| 200 | Right password, eligible account. A new session (rotated id, new CSRF token) | `auth.signed_in`, audit `USER_SIGNED_IN` (and `USER_PROVISIONED` the first time) |
+| 401 `SIGN_IN_FAILED` | Wrong password, unknown name, a name outside the base, a locked account: one answer for all | `auth.sign_in_failed` with `reason`, `directoryCode` (AD's sub-code: `52e` wrong password, `775` locked), `failures` |
+| 429 `SIGN_IN_THROTTLED` | The name has `ICFWALK_SIGN_IN_MAX_FAILURES` failures in its window (Retry-After header) | `auth.sign_in_throttled` |
+| 403 `PASSWORD_EXPIRED` | Right password, but AD says it has expired (`532`) or must be changed (`773`). AD gives these codes only for the right password, so naming them tells a guesser nothing | `auth.sign_in_password_expired` |
+| 403 `ACCOUNT_NOT_ELIGIBLE` | Right password, but no employee ID, a shared employee ID, a disabled account (`533`) or an expired account (`701`) | `auth.sign_in_ineligible` with `reason` (`subject_missing`, `subject_not_unique`, `account_disabled`, `account_expired`) |
+| 503 `SIGN_IN_UNAVAILABLE` | The directory could not decide | `ldap.unavailable` and `auth.sign_in_unavailable` with `reason` (`service_bind_failed`, `search_failed`, `user_bind_failed`) and the exception class |
+
+The log never holds the username as typed (only `nameHash`, the first 16 hex digits of its SHA-256,
+to tie attempts on one name together) and never a password or a directory DN.
+
+The throttle lives in each ColdFusion server's memory: a restart clears it, and two servers each
+keep their own count. A person whose name is held waits out the window (or an operator restarts
+ColdFusion).
 
 ### 4.6 Seed the instrument and bootstrap
 
@@ -504,8 +573,11 @@ deadlock graph.
 
 ### 9.1 People and roles
 
-* **A new person** signs in through the gateway. With `ICFWALK_AUTO_PROVISION_USERS=true` the
-  account exists from then on, with no access until a role is assigned.
+* **A new person** signs in through the gateway (or, in ldap mode, on ICFWalk's sign-in form). With
+  `ICFWALK_AUTO_PROVISION_USERS=true` the account exists from then on, with no access until a role is
+  assigned; in ldap mode the page tells them so. In ldap mode their `subject` is their employee ID,
+  so a role can be assigned before their first sign-in: `provision-user` with
+  `"subject": "<employee ID>"`, then `assign-role` with the same subject.
 * **Roles** (`DISTRICT_WALK_REPORT`, `DISTRICT_REPORT_ONLY`, `SCHOOL_WALK_REPORT`,
   `SCHOOL_REPORT_ONLY`, `MASTER_INSTRUMENT_ADMIN`) are assigned to an org unit through the
   maintenance endpoint `POST /api/maintenance/identity/assign-role` (section 10.1). An assignment
@@ -555,7 +627,12 @@ it inactive.
 
 A ColdFusion restart ends every session on that server. Open pages are unaffected: the next save is
 refused once with `CSRF_TOKEN_INVALID`, the page fetches a new token and sends the same request
-again, and the person sees "All changes saved" (P8-01). A save that was on the wire when the server
+again, and the person sees "All changes saved" (P8-01). In ldap mode nothing re-asserts the person,
+so a session that ended -- a restart, or `ICFWALK_SESSION_TIMEOUT_MINUTES` without a request -- is
+answered 401: the page keeps everything on screen, asks for the password in a dialog, and then sends
+the waiting request once (`tests/node/browser-sign-in.test.mjs`). Cancel leaves the changes on the
+page, unsaved, with Retry. **Sign out** (top bar, ldap mode) settles unsaved work first, ends the
+session and reloads the page, so nothing is left for the next person on a shared device. A save that was on the wire when the server
 died is shown as "Could not reach the server" with Retry; Retry resends the same request under the
 same mutation id, so it is committed exactly once, whether or not the server had committed it
 before dying (SEC-06; `tests/ops/restart-during-autosave.test.mjs`).

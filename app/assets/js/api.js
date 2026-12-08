@@ -52,11 +52,21 @@ export class ResponseError extends Error {
   }
 }
 
-export function createApi(baseUrl) {
+/**
+ * `signIn` (LDAP sign-in only, assets/js/sign-in.js): when the server answers 401 because there is no
+ * session -- the first request of the page, or any request after the session ended -- the call asks
+ * the person to sign in and then sends the SAME request once more under the new session. That is
+ * safe for every method, mutations included: the router authenticates before it reads a body or runs
+ * a controller (P6A-01), so a 401 means the request did nothing. As with a renewed CSRF token, a
+ * session that now belongs to someone else never sends this page's work (SESSION_USER_CHANGED). If
+ * the person cancels, the original 401 is thrown as before. Without `signIn` (an SSO gateway signs
+ * people in) a 401 is thrown as it always was.
+ */
+export function createApi(baseUrl, { signIn = null } = {}) {
   let csrfToken = "";
   // The user this page was loaded for (/api/me): a refused token is renewed only for them.
   let userId = "";
-  async function call(method, path, body, renewed = false) {
+  async function call(method, path, body, renewed = false, reauthenticated = false) {
     const headers = { Accept: "application/json" };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (csrfToken && method !== "GET") headers["X-ICFWalk-CSRF-Token"] = csrfToken;
@@ -95,11 +105,42 @@ export function createApi(baseUrl) {
       // for the same person: a session that now belongs to someone else never sends this page's work.
       if (!renewed && method !== "GET" && error.status === 403 && error.code === "CSRF_TOKEN_INVALID") {
         await renewCsrfToken(error);
-        return call(method, path, body, true);
+        return call(method, path, body, true, reauthenticated);
+      }
+      if (signIn && !reauthenticated && error.status === 401) {
+        await signInAgain(error);
+        return call(method, path, body, renewed, true);
       }
       throw error;
     }
     return json;
+  }
+
+  /** Asks the person to sign in (sign-in.js), or throws `refused` when they cancel. */
+  async function signInAgain(refused) {
+    let session;
+    try { session = await signIn.request({ expired: Boolean(userId) }); } catch { throw refused; }
+    if (userId && session.userId !== userId) {
+      throw new ApiError(403, { error: {
+        code: "SESSION_USER_CHANGED",
+        message: "Someone else is now signed in on this browser, so nothing was sent. Your changes are kept on this page; reload to continue as the person now signed in.",
+        correlationId: refused.correlationId,
+      } });
+    }
+    csrfToken = session.csrfToken || "";
+  }
+
+  /**
+   * Ends the session (POST /api/auth/sign-out) without ever asking for a sign-in: a session that has
+   * already ended is as signed out as it gets.
+   */
+  async function signOut() {
+    try {
+      await fetch(`${baseUrl}/auth/sign-out`, { method: "POST", credentials: "same-origin", headers: { Accept: "application/json", "X-ICFWalk-CSRF-Token": csrfToken } });
+    } catch {
+      // Unreachable: the caller reloads the page either way, and the server session ends by itself.
+    }
+    csrfToken = "";
   }
 
   /** Takes the current session's token from /api/me, or throws why it cannot. */
@@ -126,5 +167,6 @@ export function createApi(baseUrl) {
     del: (path) => call("DELETE", path),
     setCsrfToken(token) { csrfToken = token || ""; },
     setUser(id) { userId = id || ""; },
+    signOut,
   };
 }

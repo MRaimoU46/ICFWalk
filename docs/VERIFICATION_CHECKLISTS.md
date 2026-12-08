@@ -200,6 +200,45 @@ with data permissions only (`docs/evidence/phase8/`). What it cannot reach is th
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | | | | | | | | | | | NOT TESTABLE HERE |
 
+## 6a. LDAP sign-in against the district directory
+
+**Why it was not tested here.** The district's Active Directory is reachable only from the district's
+network. LDAP sign-in was verified against a local LDAPS test directory that behaves like AD where
+sign-in depends on it (`tools/runtime/ldap-up.sh`; AD attribute names, a staff OU with students
+beside it, anonymous search refused, an untrusted certificate and a certificate for another host
+name refused): `tests/cfml/specs/LdapSignInTest.cfc`, `LdapDirectoryTest.cfc`,
+`tests/node/ldap-sign-in.test.mjs` and `browser-sign-in.test.mjs`. What it cannot reach is AD itself:
+its own answers for a locked, disabled or expired account, its certificate chain, and its lockout.
+
+**Steps**, on the staging deployment with `ICFWALK_SSO_MODE=ldap` (`docs/OPERATIONS.md` 4.5.1):
+
+1. With the district CA certificate imported and `ICFWALK_LDAP_HOST` set to the domain controller's
+   name, sign in as a test staff account: 200, the account in `icf.app_user` with its employee ID as
+   `identity_subject`, `auth.signed_in` in the log.
+2. Set `ICFWALK_LDAP_HOST` to the controller's IP address instead and restart: sign-in answers 503
+   `SIGN_IN_UNAVAILABLE` (the certificate does not name an address). Set it back.
+3. Sign in as a student account: 401 `SIGN_IN_FAILED`, the same answer as a wrong password.
+4. A wrong password `ICFWALK_SIGN_IN_MAX_FAILURES` times, then the right one: 429 with Retry-After.
+   AD's own bad-password count for the account (`badPwdCount`) must stay below its lockout
+   threshold, and the account must not be locked.
+5. With the right password: a test account that AD has locked answers 401 `SIGN_IN_FAILED`
+   (`directoryCode` `775`); one it has disabled answers 403 `ACCOUNT_NOT_ELIGIBLE` (`533`); one whose
+   password has expired, or must be changed at next logon, answers 403 `PASSWORD_EXPIRED` (`532`,
+   `773`). With a wrong password, each of the three answers 401 `SIGN_IN_FAILED`.
+6. A test account with no `employeeID`: 403 `ACCOUNT_NOT_ELIGIBLE`, `reason` `subject_missing`.
+7. Change the service account's password in AD only: sign-in answers 503 and the log says
+   `service_bind_failed`. Put the new password in `ICFWALK_LDAP_BIND_PASSWORD`: sign-in works again.
+8. Leave a walk open past `ICFWALK_SESSION_TIMEOUT_MINUTES`, then type: the dialog asks for the
+   password, and after it the change is saved once.
+9. Sign out, then press the browser's Back button: the sign-in dialog, never the previous person's
+   page.
+
+**Evidence slot.**
+
+| Date | Who | Domain controller (OS) | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | Result |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| | | | | | | | | | | | | NOT TESTABLE HERE |
+
 ## 7. Performance acceptance
 
 **Why it is open.** No business service level has been set, and Phase 8 does not invent one. The

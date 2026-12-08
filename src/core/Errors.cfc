@@ -16,6 +16,8 @@
  *   ICFWalk.Publish.Validation      422  A DRAFT was not publishable; nothing was changed
  *   ICFWalk.Retire.NotPublished     409  Retirement targeted a version that is not PUBLISHED
  *   ICFWalk.PayloadTooLarge      413  A request body exceeded the route's documented limit
+ *   ICFWalk.TooManyRequests      429  Too many failed sign-ins for one username (details.retryAfterSeconds)
+ *   ICFWalk.Unavailable          503  A service the request needs is unavailable (the LDAP directory)
  *   ICFWalk.Import.VersionInUse  409  A DRAFT already referenced by walks cannot be rewritten
  *   ICFWalk.Configuration        500  Deployment configuration is invalid
  */
@@ -93,6 +95,15 @@ component output="false" {
 		raise("ICFWalk.PayloadTooLarge", arguments.message, arguments.code, arguments.details);
 	}
 
+	/** 429. details.retryAfterSeconds, when present, is also sent as the Retry-After header. */
+	public void function tooManyRequests(required string message, string code = "TOO_MANY_REQUESTS", any details = "") {
+		raise("ICFWalk.TooManyRequests", arguments.message, arguments.code, arguments.details);
+	}
+
+	public void function unavailable(required string message, string code = "SERVICE_UNAVAILABLE") {
+		raise("ICFWalk.Unavailable", arguments.message, arguments.code);
+	}
+
 	public void function publishValidation(required string message, required array issues) {
 		raise("ICFWalk.Publish.Validation", arguments.message, "INSTRUMENT_VERSION_NOT_PUBLISHABLE", { "issues": arguments.issues });
 	}
@@ -128,6 +139,8 @@ component output="false" {
 			case "ICFWalk.Publish.Validation": return 422;
 			case "ICFWalk.Retire.NotPublished": return 409;
 			case "ICFWalk.PayloadTooLarge": return 413;
+			case "ICFWalk.TooManyRequests": return 429;
+			case "ICFWalk.Unavailable": return 503;
 			case "ICFWalk.Configuration": return 500;
 		}
 		return 500;

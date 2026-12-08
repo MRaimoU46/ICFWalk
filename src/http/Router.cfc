@@ -3,7 +3,10 @@
  * before the controller runs. Every route declares a policy explicitly; there is no default that
  * grants access:
  *
- *   "public"                        no identity required (health only)
+ *   "public"                        no identity required (health; in LDAP mode also the HTML shell,
+ *                                   which carries no user data, and the sign-in form's options)
+ *   "sign-in"                       no identity required, but the session's sign-in token in
+ *                                   X-ICFWalk-CSRF-Token (LDAP sign-in's POST; SessionService)
  *   "maintenance"                   operator token guard (MaintenanceGuard, no session)
  *   { "authenticated": true }       a signed-in user (any or no roles)
  *   { "permission": "x", ... }      a signed-in user holding permission x globally, or for the org
@@ -55,15 +58,34 @@ component output="false" {
 	// An uploaded instrument document is ~300 KB; this leaves ample room for growth while refusing a
 	// body no administrator would send (the import route's limit, ADM-01).
 	variables.MAX_IMPORT_BYTES = 5000000;
+	// A username and password as JSON. Anything longer is not a sign-in.
+	variables.MAX_SIGN_IN_BYTES = 4096;
 
 	public Router function init(required struct container) {
 		variables.c = arguments.container;
 		variables.routes = [];
 		add("GET", "^/api/health$", "healthController", "get", "public");
 
+		// LDAP sign-in: ICFWalk shows its own sign-in form, so the page has to load before anyone is
+		// signed in. The shell holds no user data (ShellController), and every API route behind it
+		// keeps its own policy. In every other mode the shell needs a signed-in user with a walk,
+		// report, or instrument capability, exactly as before.
 		// HTML shell and instrument engine (Phase 3). The shell is the single page for My Walks and
-		// the walk editor; it needs a signed-in user with a walk, report, or instrument capability.
-		add("GET", "^/$", "shellController", "index", { "anyPermission": variables.SHELL_PERMISSIONS });
+		// the walk editor. The two blocks below are the only routes that differ between modes, and
+		// tests/node/security-surface.test.mjs reads each one between its markers.
+		if (structKeyExists(variables.c, "identityProvider") && variables.c.identityProvider.passwordSignIn()) {
+			// ldap-mode routes: begin
+			add("GET", "^/$", "shellController", "index", "public");
+			add("GET", "^/api/auth/sign-in$", "authController", "signInOptions", "public");
+			add("POST", "^/api/auth/sign-in$", "authController", "signIn", "sign-in", {
+				"maxBodyBytes": variables.MAX_SIGN_IN_BYTES,
+				"tooLargeCode": "SIGN_IN_TOO_LARGE",
+				"tooLargeMessage": "A sign-in may be at most " & variables.MAX_SIGN_IN_BYTES & " bytes."
+			});
+			// ldap-mode routes: end
+		} else {
+			add("GET", "^/$", "shellController", "index", { "anyPermission": variables.SHELL_PERMISSIONS });
+		}
 		add("GET", "^/api/instrument/current$", "instrumentController", "current", { "anyPermission": variables.SHELL_PERMISSIONS });
 
 		add("GET", "^/api/me$", "authController", "me", { "authenticated": true });
@@ -138,7 +160,7 @@ component output="false" {
 		if (!isSimpleValue(arguments.policy) && !isStruct(arguments.policy)) {
 			throw(type = "ICFWalk.Configuration", message = "Route policy must be a string or struct.", errorcode = "ROUTE_POLICY_INVALID");
 		}
-		if (isSimpleValue(arguments.policy) && arguments.policy != "public" && arguments.policy != "maintenance") {
+		if (isSimpleValue(arguments.policy) && arguments.policy != "public" && arguments.policy != "maintenance" && arguments.policy != "sign-in") {
 			throw(type = "ICFWalk.Configuration", message = "Unknown route policy '" & arguments.policy & "'.", errorcode = "ROUTE_POLICY_INVALID");
 		}
 		var limit = structKeyExists(arguments.options, "maxBodyBytes") ? arguments.options.maxBodyBytes : variables.MAX_REQUEST_BODY_BYTES;
@@ -209,6 +231,16 @@ component output="false" {
 			if (policy == "public") return;
 			if (policy == "maintenance") {
 				variables.c.maintenanceGuard.precheck(arguments.req, arguments.route.action);
+				return;
+			}
+			if (policy == "sign-in") {
+				// Before the body: a sign-in without the token this session was given is refused
+				// unread, like every other state-changing request without its CSRF token.
+				var token = structKeyExists(arguments.req.headers, "x-icfwalk-csrf-token") ? trim(arguments.req.headers["x-icfwalk-csrf-token"]) : "";
+				if (!variables.c.sessionService.signInTokenValid(token)) {
+					variables.c.logger.warn("csrf.rejected", { "path": arguments.req.path, "stage": "sign-in" });
+					variables.c.errors.forbidden("Missing or invalid CSRF token. Reload the page and sign in again.", "CSRF_TOKEN_INVALID");
+				}
 				return;
 			}
 			variables.c.errors.forbidden();

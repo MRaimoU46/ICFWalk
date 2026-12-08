@@ -5,7 +5,8 @@
  * Errors component so their types and codes are the production ones.
  *
  *   authenticationService   authenticate(req): anonymous -> 401 UNAUTHENTICATED, else a principal
- *   sessionService          csrfTokenValid(supplied): equal to the configured token
+ *   sessionService          csrfTokenValid(supplied) and signInTokenValid(supplied): equal to the
+ *                           configured token
  *   authorizationService    requirePermission / hasAnyCapability: granted unless `deny`
  *   controller              any action: records the request it was given and answers 200
  *
@@ -18,7 +19,7 @@ component output="false" {
 		variables.anonymous = arguments.anonymous;
 		variables.csrf = arguments.csrfToken;
 		variables.deny = arguments.deny;
-		variables.log = { "authenticate": 0, "csrf": 0, "permission": [], "controller": [] };
+		variables.log = { "authenticate": 0, "csrf": 0, "signInCsrf": 0, "permission": [], "controller": [] };
 		return this;
 	}
 
@@ -32,6 +33,11 @@ component output="false" {
 	// ---- sessionService ---------------------------------------------------------------------------
 	public boolean function csrfTokenValid(required string supplied) {
 		variables.log.csrf++;
+		return len(variables.csrf) && compare(arguments.supplied, variables.csrf) == 0;
+	}
+
+	public boolean function signInTokenValid(required string supplied) {
+		variables.log.signInCsrf++;
 		return len(variables.csrf) && compare(arguments.supplied, variables.csrf) == 0;
 	}
 
